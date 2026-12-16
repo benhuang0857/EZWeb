@@ -85,6 +85,53 @@ def allocate_ports(db: Session) -> tuple[int, int]:
     return wp_port, pma_port
 
 
+def reserve_ports(db: Session, wp_port: int, pma_port: int) -> None:
+    """
+    Reserve two caller-chosen ports, with the same protection as
+    allocate_ports(). A port that is held by a site (reserved/active) or
+    already bound on the host is refused with ValueError. A 'released' row
+    for the port — left by a deleted or failed site — is reused via upsert;
+    a plain INSERT would hit the UNIQUE constraint on port.
+    """
+    with _lock:
+        conn = sqlite3.connect(str(settings.DB_PATH), isolation_level=None)
+        try:
+            cur = conn.cursor()
+            cur.execute("BEGIN IMMEDIATE")
+            try:
+                rows = cur.execute(
+                    "SELECT port FROM port_reservations"
+                    " WHERE status != 'released' AND port IN (?, ?)",
+                    (wp_port, pma_port),
+                ).fetchall()
+                taken = sorted({r[0] for r in rows})
+                if taken:
+                    raise ValueError(f"Port {', '.join(map(str, taken))} 已被其他站台使用。")
+                busy = [p for p in (wp_port, pma_port) if _is_port_open(p)]
+                if busy:
+                    raise ValueError(
+                        f"Port {', '.join(map(str, busy))} 已被主機上的其他程式佔用。")
+
+                now = datetime.now(timezone.utc).isoformat()
+                upsert = (
+                    "INSERT INTO port_reservations (port, site_id, status, reserved_at)"
+                    " VALUES (?, ?, ?, ?)"
+                    " ON CONFLICT(port) DO UPDATE SET"
+                    "   site_id = NULL, status = 'reserved', reserved_at = excluded.reserved_at"
+                )
+                cur.execute(upsert, (wp_port, None, "reserved", now))
+                cur.execute(upsert, (pma_port, None, "reserved", now))
+                cur.execute("COMMIT")
+            except Exception:
+                try:
+                    cur.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+        finally:
+            conn.close()
+
+
 def link_ports_to_site(db: Session, wp_port: int, pma_port: int, site_id: str) -> None:
     """Update port reservations with site_id after the Site row is inserted."""
     db.query(PortReservation).filter(

@@ -291,18 +291,14 @@ async def _run_docker(site_id: str, user_id: int) -> None:
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _validate_user_ports(db: Session, wp_port: int | None, pma_port: int | None):
-    from app.models import PortReservation
     if wp_port is None or pma_port is None:
         raise ValueError("手動指定 port 時，wp_port 和 pma_port 都必須填寫。")
     if wp_port == pma_port:
         raise ValueError("wp_port 和 pma_port 不能相同。")
-    existing = {r.port for r in db.query(PortReservation).filter(PortReservation.status != "released").all()}
     for p in (wp_port, pma_port):
-        if p in existing:
-            raise ValueError(f"Port {p} 已被使用。")
-    db.add(PortReservation(port=wp_port, site_id=None, status="reserved"))
-    db.add(PortReservation(port=pma_port, site_id=None, status="reserved"))
-    db.commit()
+        if not 1 <= p <= 65535:
+            raise ValueError(f"Port {p} 超出範圍（1–65535）。")
+    port_manager.reserve_ports(db, wp_port, pma_port)
 
 
 # ── API key ───────────────────────────────────────────────────────────────────
