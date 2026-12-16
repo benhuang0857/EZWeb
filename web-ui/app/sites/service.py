@@ -265,6 +265,14 @@ async def _run_docker(site_id: str, user_id: int) -> None:
             _update_status(db, site, "error", err[-500:])
             return
 
+        # The template restore leaves WordPress on the template's origin URL;
+        # point it at this site. A failure is logged (siteurl-sync) but the
+        # site itself is up, so it still counts as running.
+        try:
+            await sync_site_url(db, site, user_id)
+        except RuntimeError:
+            pass
+
         _update_status(db, site, "running")
         port_manager.activate_ports(db, site_id)
     except Exception as e:
@@ -371,15 +379,83 @@ async def update_domains(
          f"develop={domain_develop or '-'} qa={domain_qa or '-'} prod={domain_prod or '-'}")
 
     if active_changed:
-        active_domain = new_by_stage[stage]
-        url = f"http://{active_domain}" if active_domain else f"http://localhost:{site.wp_port}"
-        site_dir = Path(site.site_path)
-        rc1, out1, err1 = await docker_runner.wp_cli(site_dir, "option", "update", "siteurl", url)
-        rc2, out2, err2 = await docker_runner.wp_cli(site_dir, "option", "update", "home", url)
-        rc = rc1 or rc2
-        _log(db, site.id, user_id, "siteurl-sync", rc, out1 + out2, err1 + err2)
-        if rc != 0:
-            raise RuntimeError(f"域名已儲存，但同步 WordPress siteurl 失敗：\n{(err1 or err2)[-500:]}")
+        try:
+            await sync_site_url(db, site, user_id)
+        except RuntimeError as e:
+            raise RuntimeError(f"域名已儲存，但{e}") from e
+
+
+# ── WordPress URL（siteurl / home）────────────────────────────────────────────
+
+def site_url(site: Site) -> str:
+    """The URL a browser should use for this site right now: the current
+    stage's domain if one is bound, else the server's public host + WP port.
+    Same rule compose_builder uses for a new site's .env."""
+    domain = {
+        "develop": site.domain_develop,
+        "qa": site.domain_qa,
+        "prod": site.domain_prod,
+    }.get(site.current_stage)
+    if domain:
+        return f"http://{domain}"
+    return f"http://{settings.PUBLIC_HOST or 'localhost'}:{site.wp_port}"
+
+
+async def sync_site_url(db: Session, site: Site, user_id: int | None) -> str:
+    """
+    Points WordPress at site_url(site) and rewrites every old URL it still
+    has stored. Restoring a .wpress template brings back the URL of the
+    machine it was exported on (e.g. http://127.0.0.1:8080), so a browser
+    gets the page but every CSS/JS link points at its *own* machine.
+
+    Reads both siteurl and home (they can differ), sets both to the target,
+    then search-replaces each old value across all tables — once as-is
+    (wp-cli handles serialized PHP) and once JSON-escaped, the way Elementor
+    stores "http:\\/\\/host". guid is skipped as WordPress recommends.
+    Finally regenerates Elementor's CSS files, which have the old URL baked
+    in (fails harmlessly when Elementor isn't installed).
+
+    Returns the URL set. Raises RuntimeError if WordPress can't be updated.
+    """
+    site_dir = Path(site.site_path)
+    target = site_url(site)
+    base = ("--skip-plugins", "--skip-themes")
+    out_all, err_all = [], []
+
+    async def wp(*args: str) -> tuple[int, str, str]:
+        rc, out, err = await docker_runner.wp_cli(site_dir, *args)
+        out_all.append(f"$ wp {' '.join(args)}\n{out}")
+        if err:
+            err_all.append(err)
+        return rc, out, err
+
+    old_urls = []
+    for option in ("siteurl", "home"):
+        rc, out, _ = await wp("option", "get", option, *base)
+        value = out.strip().rstrip("/")
+        if rc == 0 and value and value != target and value not in old_urls:
+            old_urls.append(value)
+
+    rc1, _, _ = await wp("option", "update", "siteurl", target, *base)
+    rc2, _, _ = await wp("option", "update", "home", target, *base)
+    rc = rc1 or rc2
+
+    if rc == 0:
+        for old in old_urls:
+            pairs = [(old, target), (old.replace("/", "\\/"), target.replace("/", "\\/"))]
+            for a, b in pairs:
+                r, _, _ = await wp("search-replace", a, b, "--all-tables",
+                                   "--skip-columns=guid", "--report-changed-only", *base)
+                rc = rc or r
+        await wp("elementor", "flush-css")   # best effort
+        await wp("cache", "flush", *base)    # best effort
+
+    summary = f"{', '.join(old_urls) or '(無舊網址)'} -> {target}"
+    _log(db, site.id, user_id, "siteurl-sync", rc,
+         summary + "\n\n" + "\n".join(out_all), "\n".join(err_all))
+    if rc != 0:
+        raise RuntimeError(f"同步 WordPress 網址失敗：\n{''.join(err_all)[-500:]}")
+    return target
 
 
 # ── PHP 設定（config/php.conf.ini）───────────────────────────────────────────

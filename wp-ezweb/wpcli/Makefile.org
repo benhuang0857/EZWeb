@@ -15,24 +15,9 @@ configure:
 	wp plugin install All-In-One-WP-Migration-With-Import-master.zip --activate
 	wp core version
 	wp ai1wm restore {{template_id}}.wpress
-	# The restore replaces the whole DB, so siteurl/home (set above) come back
-	# as the template's origin URL — e.g. http://127.0.0.1:8080 from the
-	# machine it was exported on — and every asset URL points the browser at
-	# its own machine. Read that origin URL back, put ours in its place, and
-	# rewrite it everywhere it was saved: once as-is (search-replace handles
-	# serialized PHP), once JSON-escaped (Elementor stores "http:\/\/host").
-	# guid is skipped as WordPress recommends: it is an ID, not a link.
-	OLD_URL=$$(wp option get home --skip-plugins --skip-themes) && \
-	NEW_URL="$${WORDPRESS_WEBSITE_URL}" && \
-	echo "Template URL: $$OLD_URL -> $$NEW_URL" && \
-	wp option update siteurl "$$NEW_URL" --skip-plugins --skip-themes && \
-	wp option update home "$$NEW_URL" --skip-plugins --skip-themes && \
-	if [ -n "$$OLD_URL" ] && [ "$$OLD_URL" != "$$NEW_URL" ]; then \
-		wp search-replace "$$OLD_URL" "$$NEW_URL" --all-tables --skip-columns=guid --skip-plugins --skip-themes && \
-		OLD_ESC=$$(printf '%s' "$$OLD_URL" | sed 's|/|\\/|g') && \
-		NEW_ESC=$$(printf '%s' "$$NEW_URL" | sed 's|/|\\/|g') && \
-		wp search-replace "$$OLD_ESC" "$$NEW_ESC" --all-tables --skip-columns=guid --skip-plugins --skip-themes; \
-	fi
+	# The restore leaves siteurl/home on the template's origin URL (e.g.
+	# http://127.0.0.1:8080). EZWeb rewrites them right after this step:
+	# web-ui/app/sites/service.py sync_site_url().
 	# A template exported from an older WordPress leaves the DB schema behind
 	# the installed core; without this the first /wp-admin visit lands on
 	# "Database Update Required". No-op when already current.
