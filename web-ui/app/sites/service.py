@@ -35,7 +35,8 @@ def _slug(name: str) -> str:
 _CONTROL_CHAR_RE = re.compile(r"[\r\n\x00]")
 _DOMAIN_RE = re.compile(
     r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
-    r"(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$"
+    r"(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*"
+    r"(:[0-9]{1,5})?$"   # optional :port, e.g. dev.example.com:8080
 )
 
 
@@ -50,8 +51,11 @@ def _validate_no_control_chars(label: str, value: str) -> None:
 
 
 def _validate_domain(domain: str) -> None:
-    if not _DOMAIN_RE.match(domain):
+    if not _DOMAIN_RE.fullmatch(domain):
         raise ValueError(f"域名格式不正確：{domain}")
+    _, _, port = domain.partition(":")
+    if port and not 1 <= int(port) <= 65535:
+        raise ValueError(f"域名的 port 超出範圍（1–65535）：{domain}")
 
 
 def _log(db: Session, site_id: str, user_id: int | None, op: str, rc: int, out: str, err: str):
