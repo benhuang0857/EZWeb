@@ -21,7 +21,7 @@
 
 {% if site.status != "running" %}
 <div class="alert alert-warning">
-  這個站台目前不是「運行中」，外掛管理、健康檢查和備份都需要站台運行中才能使用。已完成的備份仍可下載。
+  這個站台目前不是「運行中」，外掛管理、健康檢查、垃圾清理和備份都需要站台運行中才能使用。已完成的備份仍可下載。
 </div>
 {% endif %}
 
@@ -80,6 +80,31 @@
       <p class="loading"><span class="spinner"></span>讀取外掛清單…</p>
     {% else %}
       <p class="text-muted">站台未運行，無法讀取外掛。</p>
+    {% endif %}
+  </div>
+</section>
+
+<!-- ── Cleanup ────────────────────────────────────────────────────── -->
+<section class="card">
+  <div class="card-head">
+    <div>
+      <h3 class="card-title">垃圾清理</h3>
+      <p class="text-muted">找出資料庫垃圾、沒有被使用的媒體檔、無效的外掛／佈景主題資料夾、殘留資料表與不必要的自動載入選項。</p>
+    </div>
+    {% if site.status == "running" %}
+    <button class="btn btn-outline btn-sm"
+            hx-get="/sites/{{ site.id }}/cleanup"
+            hx-target="#cleanup-body" hx-swap="innerHTML"
+            hx-disabled-elt="this">
+      <span class="spinner busy-only"></span>掃描
+    </button>
+    {% endif %}
+  </div>
+  <div id="cleanup-body">
+    {% if site.status == "running" %}
+      <p class="text-muted">按「掃描」開始。掃描會檢查 uploads 裡的每個檔案，檔案多的站台可能需要一分鐘以上。</p>
+    {% else %}
+      <p class="text-muted">站台未運行，無法掃描。</p>
     {% endif %}
   </div>
 </section>
@@ -153,6 +178,11 @@
     }
     box.replaceChildren(result);
     htmx.ajax('GET', `/sites/${encodeURIComponent(site)}/plugins`, { target: '#plugins-body', swap: 'innerHTML' });
+  }
+
+  // "Select all" checkbox in a table header: toggles every checkbox of its table.
+  function ezCheckAll(box) {
+    box.closest('table').querySelectorAll('tbody input[type=checkbox]').forEach((c) => { c.checked = box.checked; });
   }
 
   // Client-side filter for the plugin table.

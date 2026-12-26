@@ -1,7 +1,7 @@
 """
 Installed-plugin listing and activate/deactivate for a site.
 
-Like the cleanup endpoints in service.py, the server builds the wp-cli argv
+Like app/sites/cleanup.py, the server builds the wp-cli argv
 itself; the caller only supplies a plugin slug, which is validated against a
 strict pattern (it must not be able to pass for a wp-cli option) and against
 the site's actual plugin list.

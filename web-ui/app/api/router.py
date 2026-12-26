@@ -14,13 +14,14 @@ from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.api.schemas import (
-    BackupSchedule, CleanupExecuteRequest, DomainsUpdate, SiteCreate, StageUpdate, WpCliCommand,
+    BackupSchedule, CleanupAutoloadRequest, CleanupExecuteRequest, CleanupFoldersRequest,
+    CleanupMediaRequest, CleanupTablesRequest, DomainsUpdate, SiteCreate, StageUpdate, WpCliCommand,
 )
 from app.api.wpcli_whitelist import check_wpcli_args
 from app.auth.api_key import require_api_key, require_site_api_key
 from app.database import get_db
 from app.models import Site, User
-from app.sites import backups, health, plugins, service
+from app.sites import backups, cleanup, health, plugins, service
 
 router = APIRouter(prefix="/api/sites", tags=["api"])
 
@@ -179,11 +180,46 @@ async def wpcli_passthrough(
 
 
 @router.get("/{site_id}/cleanup/scan")
-async def cleanup_scan(site: Site = Depends(require_site_api_key), db: Session = Depends(get_db)):
+async def cleanup_scan(site: Site = Depends(require_site_api_key)):
+    """Database junk counts: {category: count}. Read-only."""
     try:
-        return await service.scan_cleanup(db, site, site.owner_id)
+        report = await cleanup.scan(site, ("db",))
     except ValueError as e:
         raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+    return {row["key"]: row["count"] for row in report["db"]}
+
+
+@router.get("/{site_id}/cleanup/report")
+async def cleanup_report(site: Site = Depends(require_site_api_key)):
+    """Every cleanup section: db, media, folders, tables, autoload.
+    Read-only; can take a while on a site with many uploads."""
+    try:
+        return await cleanup.scan(site)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+
+
+async def _cleanup_action(db: Session, site: Site, run):
+    """Shared rate limit + error mapping of the destructive cleanup
+    endpoints. All of them count against the one "cleanup-execute" limit."""
+    try:
+        service.check_destructive_rate_limit(db, site.id, ("cleanup-execute",))
+    except service.RateLimitError as e:
+        raise HTTPException(429, str(e))
+    # One marker row per call, separate from the detail row the action
+    # writes, so the rate limit counts calls rather than categories.
+    service._log(db, site.id, site.owner_id, "cleanup-execute", 0, "", "")
+    try:
+        result, _ = await run()
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+    return result
 
 
 @router.post("/{site_id}/cleanup/execute")
@@ -192,14 +228,54 @@ async def cleanup_execute(
     site: Site = Depends(require_site_api_key),
     db: Session = Depends(get_db),
 ):
-    try:
-        return await service.execute_cleanup(db, site, site.owner_id, body.categories)
-    except service.RateLimitError as e:
-        raise HTTPException(429, str(e))
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    except RuntimeError as e:
-        raise HTTPException(502, str(e))
+    """Deletes database junk. Returns {category: deleted count}."""
+    return await _cleanup_action(
+        db, site, lambda: cleanup.clean_db(db, site, site.owner_id, body.categories)
+    )
+
+
+@router.post("/{site_id}/cleanup/media")
+async def cleanup_media(
+    body: CleanupMediaRequest,
+    site: Site = Depends(require_site_api_key),
+    db: Session = Depends(get_db),
+):
+    return await _cleanup_action(
+        db, site, lambda: cleanup.delete_media(db, site, site.owner_id, body.levels, body.paths)
+    )
+
+
+@router.post("/{site_id}/cleanup/folders")
+async def cleanup_folders(
+    body: CleanupFoldersRequest,
+    site: Site = Depends(require_site_api_key),
+    db: Session = Depends(get_db),
+):
+    return await _cleanup_action(
+        db, site, lambda: cleanup.delete_folders(db, site, site.owner_id, body.plugins, body.themes)
+    )
+
+
+@router.post("/{site_id}/cleanup/tables")
+async def cleanup_tables(
+    body: CleanupTablesRequest,
+    site: Site = Depends(require_site_api_key),
+    db: Session = Depends(get_db),
+):
+    return await _cleanup_action(
+        db, site, lambda: cleanup.drop_tables(db, site, site.owner_id, body.tables)
+    )
+
+
+@router.post("/{site_id}/cleanup/autoload")
+async def cleanup_autoload(
+    body: CleanupAutoloadRequest,
+    site: Site = Depends(require_site_api_key),
+    db: Session = Depends(get_db),
+):
+    return await _cleanup_action(
+        db, site, lambda: cleanup.disable_autoload(db, site, site.owner_id, body.categories)
+    )
 
 
 @router.get("/{site_id}/health")

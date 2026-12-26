@@ -1,0 +1,233 @@
+{# Rendered into #cleanup-body by GET /sites/{id}/cleanup and every cleanup
+   action. `report` holds one key per scanned section, see app/sites/cleanup.py. #}
+{% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
+{% if notice %}<div class="alert alert-success">{{ notice }}</div>{% endif %}
+{% if load_error %}
+  <div class="alert alert-error" style="white-space: pre-line">{{ load_error }}</div>
+{% elif report %}
+{% if last_backup %}
+  {% set backup_note = "刪除後無法復原。最近一次備份：" ~ (last_backup | localtime) ~ "。" %}
+{% else %}
+  {% set backup_note = "刪除後無法復原，而這個站台還沒有任何備份，建議先到下方「備份」區塊備份一次。" %}
+{% endif %}
+{% set level_text = {"safe": "安全", "low": "低風險", "medium": "中風險", "high": "高風險"} %}
+{% set level_badge = {"safe": "badge-green", "low": "badge-blue", "medium": "badge-yellow", "high": "badge-red"} %}
+
+<p class="hint cleanup-meta">掃描時間 {{ scanned_at }}　·　{{ backup_note }}</p>
+
+<!-- ── 1. Database junk ─────────────────────────────────────────────── -->
+{% set db_rows = report.db | selectattr("count") | list %}
+<div class="panel cleanup-section">
+  <div class="panel-title">資料庫垃圾
+    {% if db_rows %}<span class="badge badge-yellow">{{ db_rows | sum(attribute="count") }} 筆</span>
+    {% else %}<span class="badge badge-green">很乾淨</span>{% endif %}
+  </div>
+  {% if db_rows %}
+  <form hx-post="/sites/{{ site.id }}/cleanup/db" hx-target="#cleanup-body" hx-swap="innerHTML"
+        hx-disabled-elt="find button"
+        hx-confirm="確定要清理勾選的資料庫項目？{{ backup_note }}">
+    <table class="table table-flat">
+      <thead><tr><th style="width:32px"></th><th>項目</th><th>數量</th></tr></thead>
+      <tbody>
+      {% for row in db_rows %}
+        <tr>
+          <td><input type="checkbox" name="categories" value="{{ row.key }}"
+                     {% if not row.key.startswith("trash_") %}checked{% endif %}></td>
+          <td><strong>{{ row.label }}</strong><div class="hint">{{ row.description }}</div></td>
+          <td>{{ row.count }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <div class="cleanup-actions">
+      <button type="submit" class="btn btn-sm btn-primary"><span class="spinner busy-only"></span>清理勾選項目</button>
+    </div>
+  </form>
+  {% else %}
+  <p class="text-muted">沒有修訂版本、自動草稿、垃圾桶內容、垃圾留言或過期暫存資料。</p>
+  {% endif %}
+</div>
+
+<!-- ── 2. Orphan media ───────────────────────────────────────────────── -->
+{% set media = report.media %}
+<div class="panel cleanup-section">
+  <div class="panel-title">孤立媒體檔案
+    {% if media.error %}<span class="badge badge-gray">無法掃描</span>
+    {% elif media.orphan_count %}<span class="badge badge-yellow">{{ media.orphan_count }} 個 · {{ media.orphan_size | human_size }}</span>
+    {% else %}<span class="badge badge-green">沒有</span>{% endif %}
+  </div>
+  {% if media.error %}
+    <p class="text-muted">{{ media.error }}</p>
+  {% else %}
+  <p class="hint">
+    在 uploads 資料夾裡、但不屬於媒體庫，也沒有被任何文章、設定或頁面引用的檔案。
+    已檢查 {{ media.total_files }} 個媒體檔（{{ media.total_size | human_size }}）；
+    外掛專用與備份資料夾內的 {{ media.skipped_files }} 個檔案不列入。
+    風險等級依檔案年齡、大小與類型判斷；不在「年/月」資料夾內的檔案通常屬於佈景主題或外掛，一律列為高風險。
+  </p>
+  {% if media.orphan_count %}
+  <div class="cleanup-levels">
+    {% for lv in ["safe", "low", "medium", "high"] %}
+      {% set l = media.levels[lv] %}
+      <div class="cleanup-level">
+        <span class="badge {{ level_badge[lv] }}">{{ level_text[lv] }}</span>
+        <span>{{ l.count }} 個 · {{ l.size | human_size }}</span>
+        {% if l.count and lv in ("safe", "low") %}
+        <button class="btn btn-xs btn-outline"
+                hx-post="/sites/{{ site.id }}/cleanup/media" hx-vals='{"levels": "{{ lv }}"}'
+                hx-target="#cleanup-body" hx-swap="innerHTML" hx-disabled-elt="this"
+                hx-confirm="確定要刪除全部 {{ l.count }} 個「{{ level_text[lv] }}」等級的孤立檔案？{{ backup_note }}">
+          <span class="spinner busy-only"></span>全部刪除
+        </button>
+        {% endif %}
+      </div>
+    {% endfor %}
+  </div>
+  <form hx-post="/sites/{{ site.id }}/cleanup/media" hx-target="#cleanup-body" hx-swap="innerHTML"
+        hx-disabled-elt="find button"
+        hx-confirm="確定要刪除勾選的檔案？{{ backup_note }}">
+    <div class="cleanup-scroll">
+      <table class="table table-flat">
+        <thead><tr>
+          <th style="width:32px"><input type="checkbox" onclick="ezCheckAll(this)" title="全選"></th>
+          <th>檔案（依大小排序{% if media.orphan_count > media.files | length %}，只列出前 {{ media.files | length }} 個{% endif %}）</th>
+          <th>大小</th><th>天數</th><th>風險</th>
+        </tr></thead>
+        <tbody>
+        {% for f in media.files %}
+          <tr>
+            <td><input type="checkbox" name="paths" value="{{ f.path }}"></td>
+            <td class="cleanup-path"><a href="http://{{ public_host or request.url.hostname }}:{{ site.wp_port }}/wp-content/uploads/{{ f.path | urlencode }}" target="_blank">{{ f.path }}</a></td>
+            <td>{{ f.size | human_size }}</td>
+            <td>{{ f.age_days }}</td>
+            <td><span class="badge {{ level_badge[f.level] }}">{{ level_text[f.level] }}</span></td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="cleanup-actions">
+      <button type="submit" class="btn btn-sm btn-danger"><span class="spinner busy-only"></span>刪除勾選檔案</button>
+    </div>
+  </form>
+  {% endif %}
+  {% endif %}
+</div>
+
+<!-- ── 3. Invalid plugin / theme folders ─────────────────────────────── -->
+{% set folders = report.folders %}
+{% set folder_count = folders.plugins | length + folders.themes | length %}
+<div class="panel cleanup-section">
+  <div class="panel-title">無效的外掛／佈景主題資料夾
+    {% if folder_count %}<span class="badge badge-yellow">{{ folder_count }} 個</span>
+    {% else %}<span class="badge badge-green">沒有</span>{% endif %}
+  </div>
+  <p class="hint">plugins 或 themes 底下、WordPress 認不出是外掛或佈景主題的資料夾，通常是安裝失敗或移除不完整的殘留。使用中的佈景主題不會列出。</p>
+  {% if folder_count %}
+  <form hx-post="/sites/{{ site.id }}/cleanup/folders" hx-target="#cleanup-body" hx-swap="innerHTML"
+        hx-disabled-elt="find button"
+        hx-confirm="確定要刪除勾選的資料夾？{{ backup_note }}">
+    <table class="table table-flat">
+      <thead><tr><th style="width:32px"></th><th>資料夾</th><th>類型</th><th>大小</th><th>檔案數</th></tr></thead>
+      <tbody>
+      {% for kind, label, rows in [("plugins", "外掛", folders.plugins), ("themes", "佈景主題", folders.themes)] %}
+        {% for f in rows %}
+        <tr>
+          <td><input type="checkbox" name="{{ kind }}" value="{{ f.name }}" checked></td>
+          <td><code>wp-content/{{ kind }}/{{ f.name }}</code></td>
+          <td>{{ label }}</td>
+          <td>{{ f.size | human_size }}</td>
+          <td>{{ f.files }}</td>
+        </tr>
+        {% endfor %}
+      {% endfor %}
+      </tbody>
+    </table>
+    <div class="cleanup-actions">
+      <button type="submit" class="btn btn-sm btn-danger"><span class="spinner busy-only"></span>刪除勾選資料夾</button>
+    </div>
+  </form>
+  {% endif %}
+</div>
+
+<!-- ── 4. Leftover tables ────────────────────────────────────────────── -->
+{% set tables = report.tables %}
+<div class="panel cleanup-section">
+  <div class="panel-title">殘留資料表
+    {% if tables.error %}<span class="badge badge-gray">無法掃描</span>
+    {% elif tables.tables %}<span class="badge badge-yellow">{{ tables.tables | length }} 個 · {{ tables.total_size | human_size }}</span>
+    {% else %}<span class="badge badge-green">沒有</span>{% endif %}
+  </div>
+  {% if tables.error %}
+    <p class="text-muted">{{ tables.error }}</p>
+  {% else %}
+  <p class="hint">已知外掛建立、但該外掛已經不在這個站台上（不論啟用與否）的資料表。只列出能確定來源的資料表；重新安裝該外掛時，原本的資料會一併消失。</p>
+  {% if tables.tables %}
+  <form hx-post="/sites/{{ site.id }}/cleanup/tables" hx-target="#cleanup-body" hx-swap="innerHTML"
+        hx-disabled-elt="find button"
+        hx-confirm="確定要刪除勾選的資料表？{{ backup_note }}">
+    <table class="table table-flat">
+      <thead><tr><th style="width:32px"></th><th>資料表</th><th>來源外掛</th><th>大小</th><th>筆數</th></tr></thead>
+      <tbody>
+      {% for t in tables.tables %}
+        <tr>
+          <td><input type="checkbox" name="tables" value="{{ t.name }}"></td>
+          <td><code>{{ t.name }}</code></td>
+          <td>{{ t.plugin }}</td>
+          <td>{{ t.size | human_size }}</td>
+          <td>{{ t.rows }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <div class="cleanup-actions">
+      <button type="submit" class="btn btn-sm btn-danger"><span class="spinner busy-only"></span>刪除勾選資料表</button>
+    </div>
+  </form>
+  {% endif %}
+  {% endif %}
+</div>
+
+<!-- ── 5. Autoloaded options ─────────────────────────────────────────── -->
+{% set al = report.autoload %}
+<div class="panel cleanup-section">
+  <div class="panel-title">自動載入選項
+    <span class="badge {% if al.size >= 819200 %}badge-yellow{% else %}badge-gray{% endif %}">{{ al.count }} 個 · {{ al.size | human_size }}</span>
+  </div>
+  <p class="hint">
+    每次載入頁面，WordPress 都會先讀出所有自動載入的選項；超過 800 KB 就會拖慢每一頁。
+    這裡只會<strong>關閉自動載入</strong>，選項本身保留，需要時 WordPress 仍會讀取，不會影響功能。
+    「安全」是停用中外掛／佈景主題的殘留或一次性旗標；「需確認」可能是每頁都會用到的設定，關閉後該頁會多一次查詢。
+  </p>
+  {% if al.categories %}
+  <form hx-post="/sites/{{ site.id }}/cleanup/autoload" hx-target="#cleanup-body" hx-swap="innerHTML"
+        hx-disabled-elt="find button"
+        hx-confirm="確定要關閉勾選分類的自動載入？">
+    <table class="table table-flat">
+      <thead><tr><th style="width:32px"></th><th>分類</th><th>等級</th><th>選項數</th><th>大小</th></tr></thead>
+      <tbody>
+      {% for c in al.categories %}
+        <tr>
+          <td><input type="checkbox" name="categories" value="{{ c.key }}" {% if c.level == "safe" %}checked{% endif %}></td>
+          <td>
+            <details class="inline-details">
+              <summary><strong>{{ c.label }}</strong> <span class="hint">（展開名單）</span></summary>
+              <div class="site-id cleanup-names">{{ c.names | join("、") }}</div>
+            </details>
+          </td>
+          <td>{% if c.level == "safe" %}<span class="badge badge-green">安全</span>{% else %}<span class="badge badge-yellow">需確認</span>{% endif %}</td>
+          <td>{{ c.count }}</td>
+          <td>{{ c.size | human_size }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <div class="cleanup-actions">
+      <button type="submit" class="btn btn-sm btn-primary"><span class="spinner busy-only"></span>關閉勾選分類的自動載入</button>
+    </div>
+  </form>
+  {% else %}
+  <p class="text-muted">沒有找到可以關閉自動載入的已知選項。</p>
+  {% endif %}
+</div>
+{% endif %}

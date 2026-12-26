@@ -294,3 +294,14 @@ button[disabled] { opacity: .6; cursor: not-allowed; }
   .navbar { padding: 0 12px; }
   .nav-user { display: none; }
 }
+
+/* Site cleanup (partials/site_cleanup.html) */
+.cleanup-section { margin-bottom: 12px; }
+.cleanup-section .table { margin-top: 8px; }
+.cleanup-actions { margin-top: 10px; }
+.cleanup-levels { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 8px 0; }
+.cleanup-level { display: flex; align-items: center; gap: 8px; }
+.cleanup-scroll { max-height: 420px; overflow-y: auto; }
+.cleanup-path { word-break: break-all; font-family: monospace; font-size: 12px; }
+.cleanup-names { max-height: 160px; overflow-y: auto; word-break: break-all; margin-top: 6px; }
+.cleanup-meta { display: block; margin-bottom: 10px; }

@@ -1,6 +1,6 @@
 """
 Browser UI for managing one site: /sites/{site_id} and the htmx partials it
-loads (plugins, health check, backups). Cookie-session auth, like
+loads (plugins, health check, cleanup, backups). Cookie-session auth, like
 app/sites/router.py; the JSON equivalents live in app/api/router.py.
 
 Each section is its own partial fetched after the page loads, because every
@@ -20,7 +20,7 @@ from app.config import settings
 from app.database import get_db
 from app.models import Backup, Site, User
 from app.onboarding import uses_default_password
-from app.sites import backups, health, plugins, service
+from app.sites import backups, cleanup, health, plugins, service
 from app.wpress.service import human_size
 
 router = APIRouter()
@@ -166,6 +166,117 @@ async def health_fragment(site_id: str, request: Request, db: Session = Depends(
     except ValueError as e:
         ctx["load_error"] = str(e)
     return templates.TemplateResponse("partials/site_health.html", ctx)
+
+
+# ── Cleanup ──────────────────────────────────────────────────────────────────
+# Not loaded with the page: a scan walks every file in uploads. Every action
+# answers with a fresh scan done in the same WordPress boot as the action.
+
+def _cleanup_response(request: Request, db: Session, site: Site, report: dict | None, **extra):
+    return templates.TemplateResponse("partials/site_cleanup.html", {
+        "request": request, "site": site, "report": report,
+        "last_backup": _last_backup(db, site), **extra,
+    })
+
+
+@router.get("/sites/{site_id}/cleanup", response_class=HTMLResponse)
+async def cleanup_fragment(site_id: str, request: Request, db: Session = Depends(get_db)):
+    try:
+        _user, site = _auth(request, db, site_id)
+    except _Redirect as r:
+        return _login_redirect(request, r)
+    try:
+        report = await cleanup.scan(site)
+    except (ValueError, RuntimeError) as e:
+        return _cleanup_response(request, db, site, None, load_error=str(e))
+    return _cleanup_response(request, db, site, report, scanned_at=datetime.now().strftime("%H:%M:%S"))
+
+
+def _cleanup_notice(kind: str, result: dict) -> str:
+    size = human_size(result.get("size") or 0)
+    if kind == "db":
+        labels = {k: v[0] for k, v in cleanup.DB_CATEGORIES.items()}
+        parts = [f"{labels.get(k, k)} {n} 筆" for k, n in result.items()]
+        return "已清理：" + ("、".join(parts) if parts else "沒有項目") + "。"
+    if kind == "media":
+        msg = f"已刪除 {result.get('deleted', 0)} 個檔案，釋出 {size}。"
+        if result.get("failed_count"):
+            msg += f"{result['failed_count']} 個檔案刪除失敗。"
+        return msg
+    if kind == "folders":
+        msg = f"已刪除 {len(result.get('deleted') or [])} 個資料夾。"
+        if result.get("failed"):
+            msg += f"無法刪除：{'、'.join(result['failed'])}。"
+        return msg
+    if kind == "tables":
+        msg = f"已刪除 {len(result.get('dropped') or [])} 個資料表。"
+        if result.get("failed"):
+            msg += f"略過：{'、'.join(result['failed'])}。"
+        return msg
+    return f"已關閉 {result.get('changed', 0)} 個選項的自動載入。"
+
+
+async def _cleanup_action(request: Request, db: Session, site_id: str, kind: str, run):
+    try:
+        user, site = _auth(request, db, site_id)
+    except _Redirect as r:
+        return _login_redirect(request, r)
+    try:
+        result, report = await run(db, site, user.id)
+    except (ValueError, RuntimeError) as e:
+        # Show the error above a fresh scan, so the page reflects whatever
+        # did happen before the failure.
+        try:
+            report = await cleanup.scan(site)
+        except (ValueError, RuntimeError) as e2:
+            return _cleanup_response(request, db, site, None, load_error=f"{e}\n{e2}")
+        return _cleanup_response(request, db, site, report, error=str(e),
+                                 scanned_at=datetime.now().strftime("%H:%M:%S"))
+    return _cleanup_response(request, db, site, report, notice=_cleanup_notice(kind, result),
+                             scanned_at=datetime.now().strftime("%H:%M:%S"))
+
+
+@router.post("/sites/{site_id}/cleanup/db", response_class=HTMLResponse)
+async def cleanup_db(site_id: str, request: Request, categories: list[str] = Form([]),
+                     db: Session = Depends(get_db)):
+    if not categories:
+        return await _cleanup_action(request, db, site_id, "db", _nothing_selected("請勾選要清理的項目"))
+    return await _cleanup_action(request, db, site_id, "db", lambda d, s, u: cleanup.clean_db(
+        d, s, u, categories, rescan=cleanup.SECTIONS))
+
+
+@router.post("/sites/{site_id}/cleanup/media", response_class=HTMLResponse)
+async def cleanup_media(site_id: str, request: Request, levels: list[str] = Form([]),
+                        paths: list[str] = Form([]), db: Session = Depends(get_db)):
+    return await _cleanup_action(request, db, site_id, "media", lambda d, s, u: cleanup.delete_media(
+        d, s, u, levels, paths, rescan=cleanup.SECTIONS))
+
+
+@router.post("/sites/{site_id}/cleanup/folders", response_class=HTMLResponse)
+async def cleanup_folders(site_id: str, request: Request, plugins: list[str] = Form([]),
+                          themes: list[str] = Form([]), db: Session = Depends(get_db)):
+    return await _cleanup_action(request, db, site_id, "folders", lambda d, s, u: cleanup.delete_folders(
+        d, s, u, plugins, themes, rescan=cleanup.SECTIONS))
+
+
+@router.post("/sites/{site_id}/cleanup/tables", response_class=HTMLResponse)
+async def cleanup_tables(site_id: str, request: Request, tables: list[str] = Form([]),
+                         db: Session = Depends(get_db)):
+    return await _cleanup_action(request, db, site_id, "tables", lambda d, s, u: cleanup.drop_tables(
+        d, s, u, tables, rescan=cleanup.SECTIONS))
+
+
+@router.post("/sites/{site_id}/cleanup/autoload", response_class=HTMLResponse)
+async def cleanup_autoload(site_id: str, request: Request, categories: list[str] = Form([]),
+                           db: Session = Depends(get_db)):
+    return await _cleanup_action(request, db, site_id, "autoload", lambda d, s, u: cleanup.disable_autoload(
+        d, s, u, categories, rescan=cleanup.SECTIONS))
+
+
+def _nothing_selected(message: str):
+    async def run(_db, _site, _user_id):
+        raise ValueError(message)
+    return run
 
 
 # ── Backups ──────────────────────────────────────────────────────────────────

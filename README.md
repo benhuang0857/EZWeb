@@ -41,7 +41,7 @@ Nginx/certbot setup for a site's domain is applied manually.
 
 ## Managing a site
 
-Each site has a **管理** page (`/sites/<id>`) with three sections. Everything
+Each site has a **管理** page (`/sites/<id>`) with four sections. Everything
 on it is also available through the JSON API, authenticated with that site's
 API key (`Authorization: Bearer <key>`; mint one with
 `POST /api/sites/<id>/rotate-key` using the fleet `API_KEY`).
@@ -65,6 +65,35 @@ and are reported as such.
 file integrity, pending plugin and theme updates, database size, autoloaded
 options, debug mode, search-engine visibility, wp-content size, host disk and
 the age of the last backup.
+
+**Cleanup** — run on demand (a scan walks every file in uploads). Every
+action re-checks its input against a fresh scan; nothing is deleted that the
+scan didn't report.
+
+- Database junk: revisions, auto-drafts, trashed posts and comments, spam
+  comments, expired transients.
+- Orphan media: files in uploads that are not media-library attachments (or
+  one of their sizes) and are not referenced in any content, meta or option.
+  Each gets a risk level (safe / low / medium / high) from age, size and
+  type; anything outside the year/month folders is high. Plugin and backup
+  folders in uploads are skipped.
+- Invalid plugin / theme folders that WordPress doesn't recognise.
+- Leftover tables of known plugins that are no longer installed.
+- Autoloaded options of inactive plugins/themes and one-off flags: autoload
+  is switched off, the options are kept.
+
+| | |
+|---|---|
+| `GET /api/sites/<id>/cleanup/scan` | Database junk counts `{category: count}` |
+| `GET /api/sites/<id>/cleanup/report` | Every section |
+| `POST /api/sites/<id>/cleanup/execute` | `{"categories": [...]}`; omitted = everything except the two trash categories |
+| `POST /api/sites/<id>/cleanup/media` | `{"levels": ["safe"], "paths": [...]}` |
+| `POST /api/sites/<id>/cleanup/folders` | `{"plugins": [...], "themes": [...]}` |
+| `POST /api/sites/<id>/cleanup/tables` | `{"tables": [...]}` |
+| `POST /api/sites/<id>/cleanup/autoload` | `{"categories": [...]}` (keys from the report) |
+
+The `POST` cleanup endpoints share the destructive-operation rate limit
+(`DESTRUCTIVE_OP_MAX` per `DESTRUCTIVE_OP_WINDOW_SEC`).
 
 **Backups** — full-site All-in-One WP Migration exports (`.wpress`), run by
 hand or on a schedule (daily / weekly at a chosen hour, keeping the newest N

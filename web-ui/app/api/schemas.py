@@ -31,8 +31,30 @@ class WpCliCommand(BaseModel):
 
 
 class CleanupExecuteRequest(BaseModel):
-    # None = all categories. See app/sites/service.py::_CLEANUP_CATEGORIES.
+    # None = revisions, auto_drafts, spam_comments, expired_transients. The
+    # trash categories (trash_posts, trash_comments) must be named. See
+    # app/sites/cleanup.py::DB_CATEGORIES.
     categories: list[str] | None = None
+
+
+class CleanupMediaRequest(BaseModel):
+    # Risk levels (safe / low / medium / high) and/or paths relative to
+    # wp-content/uploads, as reported by GET /cleanup/report.
+    levels: list[str] = []
+    paths: list[str] = []
+
+
+class CleanupFoldersRequest(BaseModel):
+    plugins: list[str] = []
+    themes: list[str] = []
+
+
+class CleanupTablesRequest(BaseModel):
+    tables: list[str]
+
+
+class CleanupAutoloadRequest(BaseModel):
+    categories: list[str]
 
 
 class BackupSchedule(BaseModel):

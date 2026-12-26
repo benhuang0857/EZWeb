@@ -294,7 +294,7 @@ async def check_health(db: Session, site: Site, user_id: int | None) -> dict:
             "db_size", "資料庫大小",
             OK if db_bytes < _DB_WARN else WARN if db_bytes < _DB_FAIL else FAIL,
             human_size(db_bytes),
-            "" if db_bytes < _DB_WARN else "資料庫偏大，可考慮清理文章修訂版本與過期暫存資料。",
+            "" if db_bytes < _DB_WARN else "資料庫偏大，可到「垃圾清理」清除修訂版本、過期暫存與殘留資料表。",
         ))
 
         autoload = int(info.get("autoload_bytes") or 0)
@@ -302,7 +302,7 @@ async def check_health(db: Session, site: Site, user_id: int | None) -> dict:
             "autoload", "自動載入選項",
             OK if autoload < _AUTOLOAD_WARN else WARN if autoload < _AUTOLOAD_FAIL else FAIL,
             human_size(autoload),
-            "每次載入頁面都會讀取這些資料。" + ("" if autoload < _AUTOLOAD_WARN else "超過 800 KB 會拖慢每一個頁面。"),
+            "每次載入頁面都會讀取這些資料。" + ("" if autoload < _AUTOLOAD_WARN else "超過 800 KB 會拖慢每一個頁面，可到「垃圾清理」關閉不必要的自動載入。"),
         ))
 
         if info.get("wp_debug"):

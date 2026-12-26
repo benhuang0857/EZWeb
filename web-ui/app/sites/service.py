@@ -9,11 +9,9 @@ create_site() now has two phases:
 """
 import asyncio
 import hashlib
-import json
 import re
 import secrets
 import shutil
-import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -521,7 +519,7 @@ async def _exec_wpcli(
     log: bool = True,
 ) -> tuple[int, str, str]:
     """Shared "check running -> run -> log" sequence behind run_wpcli() and
-    every cleanup/health function below, so they all log under meaningful
+    the plugin/health functions, so they all log under meaningful
     per-operation names instead of the generic wpcli:<verb> run_wpcli uses.
 
     log=False is for read-only queries the UI fires routinely (plugin list,
@@ -541,119 +539,6 @@ async def run_wpcli(db: Session, site: Site, user_id: int, args: list[str]) -> t
     """Caller (app/api/router.py) is responsible for the whitelist check —
     this just runs it against the site's wpcli container and logs the result."""
     return await _exec_wpcli(db, site, user_id, args, f"wpcli:{args[0]}")
-
-
-# ── Cleanup ───────────────────────────────────────────────────────────────────
-# These endpoints are a layer above the raw /wpcli passthrough: the server
-# builds a fixed, safe wp-cli command for each category itself, the caller
-# only picks *which* category — it never gets to supply a verb — so this
-# deliberately bypasses app/api/wpcli_whitelist.py's check_wpcli_args (that
-# whitelist exists to bound the raw passthrough where the caller DOES supply
-# an argv). Never uses raw `db query`, matching that whitelist's rationale.
-
-_CLEANUP_CATEGORIES = ("revisions", "auto_drafts", "spam_comments", "expired_transients")
-
-
-def _chunks(items: list[str], size: int):
-    for i in range(0, len(items), size):
-        yield items[i:i + size]
-
-
-async def _count_expired_transients(db: Session, site: Site, user_id: int | None) -> int:
-    """`wp transient` has no `list` subcommand — the only way to enumerate
-    transients is via their backing options (`_transient_timeout_*`), whose
-    values are unix timestamps compared client-side against now()."""
-    rc, out, _ = await _exec_wpcli(
-        db, site, user_id,
-        ["option", "list", "--search=_transient_timeout_*", "--format=json"],
-        "cleanup-scan-transients",
-    )
-    if rc != 0 or not out.strip():
-        return 0
-    try:
-        rows = json.loads(out)
-    except ValueError:
-        return 0
-    now = time.time()
-    expired = 0
-    for row in rows:
-        try:
-            if float(row.get("option_value", 0)) < now:
-                expired += 1
-        except (TypeError, ValueError):
-            continue
-    return expired
-
-
-async def scan_cleanup(db: Session, site: Site, user_id: int | None) -> dict[str, int]:
-    """Read-only counts — no rate limit needed."""
-    _, revisions_out, _ = await _exec_wpcli(
-        db, site, user_id, ["post", "list", "--post_type=revision", "--format=ids"], "cleanup-scan-revisions"
-    )
-    _, drafts_out, _ = await _exec_wpcli(
-        db, site, user_id, ["post", "list", "--post_status=auto-draft", "--format=ids"], "cleanup-scan-drafts"
-    )
-    _, spam_out, _ = await _exec_wpcli(
-        db, site, user_id, ["comment", "list", "--status=spam", "--format=ids"], "cleanup-scan-spam"
-    )
-    return {
-        "revisions": len(revisions_out.split()),
-        "auto_drafts": len(drafts_out.split()),
-        "spam_comments": len(spam_out.split()),
-        "expired_transients": await _count_expired_transients(db, site, user_id),
-    }
-
-
-async def _delete_posts_by_query(
-    db: Session, site: Site, user_id: int | None, query_flag: str, op: str
-) -> int:
-    _, out, _ = await _exec_wpcli(db, site, user_id, ["post", "list", query_flag, "--format=ids"], f"{op}-list")
-    ids = out.split()
-    for chunk in _chunks(ids, 200):
-        await _exec_wpcli(db, site, user_id, ["post", "delete", *chunk, "--force"], op)
-    return len(ids)
-
-
-async def _delete_spam_comments(db: Session, site: Site, user_id: int | None) -> int:
-    _, out, _ = await _exec_wpcli(
-        db, site, user_id, ["comment", "list", "--status=spam", "--format=ids"], "cleanup-exec-spam-list"
-    )
-    ids = out.split()
-    for chunk in _chunks(ids, 200):
-        await _exec_wpcli(db, site, user_id, ["comment", "delete", *chunk, "--force"], "cleanup-exec-spam")
-    return len(ids)
-
-
-async def execute_cleanup(
-    db: Session, site: Site, user_id: int | None, categories: list[str] | None
-) -> dict[str, int | None]:
-    check_destructive_rate_limit(db, site.id, ("cleanup-execute",))
-
-    categories = categories or list(_CLEANUP_CATEGORIES)
-    unknown = set(categories) - set(_CLEANUP_CATEGORIES)
-    if unknown:
-        raise ValueError(f"未知的清理類別：{', '.join(sorted(unknown))}")
-
-    # Top-level marker row, separate from the per-category detail rows below,
-    # so check_destructive_rate_limit's ("cleanup-execute",) filter counts
-    # exactly one row per call regardless of how many categories were requested.
-    _log(db, site.id, user_id, "cleanup-execute", 0, f"categories={categories}", "")
-
-    deleted: dict[str, int | None] = {}
-    if "revisions" in categories:
-        deleted["revisions"] = await _delete_posts_by_query(
-            db, site, user_id, "--post_type=revision", "cleanup-exec-revisions"
-        )
-    if "auto_drafts" in categories:
-        deleted["auto_drafts"] = await _delete_posts_by_query(
-            db, site, user_id, "--post_status=auto-draft", "cleanup-exec-drafts"
-        )
-    if "spam_comments" in categories:
-        deleted["spam_comments"] = await _delete_spam_comments(db, site, user_id)
-    if "expired_transients" in categories:
-        rc, _, _ = await _exec_wpcli(db, site, user_id, ["transient", "delete-expired"], "cleanup-exec-transients")
-        deleted["expired_transients"] = None if rc != 0 else 0  # wp-cli doesn't report a count for this one
-    return deleted
 
 
 # ── Plugin zip install ──────────────────────────────────────────────────────

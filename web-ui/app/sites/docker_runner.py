@@ -14,7 +14,9 @@ from app.config import settings
 TIMEOUT = 600  # seconds – building wpcli image + wp restore can take a while
 
 
-async def _run(site_dir: Path, *args: str, timeout: int = TIMEOUT) -> tuple[int, str, str]:
+async def _run(
+    site_dir: Path, *args: str, timeout: int = TIMEOUT, stdin: bytes | None = None
+) -> tuple[int, str, str]:
     cmd = shlex.split(settings.DOCKER_COMPOSE_CMD) + list(args)
     loop = asyncio.get_running_loop()
 
@@ -25,6 +27,7 @@ async def _run(site_dir: Path, *args: str, timeout: int = TIMEOUT) -> tuple[int,
                 cwd=str(site_dir),
                 capture_output=True,
                 timeout=timeout,
+                input=stdin,
             )
             return (
                 result.returncode,
@@ -125,6 +128,18 @@ async def compose_exec_as(
 ) -> tuple[int, str, str]:
     """compose_exec as a specific container user (e.g. "0:0" for root)."""
     return await _run(site_dir, "exec", "-T", "--user", user, service, *args, timeout=timeout)
+
+
+async def wp_eval_stdin(site_dir: Path, php: str, *wp_args: str, timeout: int = TIMEOUT) -> tuple[int, str, str]:
+    """`wp eval-file - <wp_args>` with the PHP source piped in on stdin.
+
+    For server-owned scripts whose input doesn't fit on a command line
+    (Windows caps one at 32 KB): the input is embedded in the source
+    instead of being passed as arguments."""
+    return await _run(
+        site_dir, "exec", "-T", "wpcli", "wp", "eval-file", "-", *wp_args,
+        timeout=timeout, stdin=php.encode("utf-8"),
+    )
 
 
 async def wp_cli_long(site_dir: Path, *wp_args: str, timeout: int) -> tuple[int, str, str]:
